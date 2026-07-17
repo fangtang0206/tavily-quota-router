@@ -1,0 +1,74 @@
+name: Publish to ClawHub
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run (no actual publish)'
+        required: false
+        default: 'true'
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install clawhub CLI
+        run: npm install -g clawhub
+
+      - name: Verify no secrets in working tree
+        run: |
+          PATTERN='tvly-(dev|prod)-[A-Za-z0-9_-]{20,}'
+          if grep -rE "$PATTERN" . --exclude-dir=.git --exclude-dir=node_modules; then
+            echo "real Tavily key found in tree"
+            exit 1
+          fi
+          echo "no real keys in tree"
+
+      - name: Determine version
+        id: version
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            VERSION="1.1.0"
+          else
+            VERSION="${GITHUB_REF#refs/tags/v}"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Publish to ClawHub
+        env:
+          CLAWHUB_TOKEN: ${{ secrets.CLAWHUB_TOKEN }}
+        run: |
+          clawhub login --token "$CLAWHUB_TOKEN"
+          DRY_RUN="${{ github.event.inputs.dry_run }}"
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            DRY_RUN="false"
+          fi
+          clawhub skill publish . \
+            --slug tavily-quota-router \
+            --version "${{ steps.version.outputs.version }}" \
+            --owner fangtang0206 \
+            $([[ "$DRY_RUN" == "true" ]] && echo "--dry-run")
+
+      - name: Verify published
+        if: github.event_name == 'push'
+        run: |
+          sleep 30
+          clawhub inspect @fangtang0206/tavily-quota-router --json > /tmp/inspect.json
+          python3 .github/workflows/verify-publish.py /tmp/inspect.json "${{ steps.version.outputs.version }}"
